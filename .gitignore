@@ -1,0 +1,6 @@
+# Godot import cache / exports (rebuilt on every machine)
+hundred_days/.godot/
+build/
+*.tmp
+# Blender backups
+*.blend1

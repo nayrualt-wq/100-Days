@@ -1,0 +1,85 @@
+# Builds an UNSIGNED 100Days.ipa on a GitHub macOS runner (Godot can only compile iOS apps
+# on a Mac with Xcode). Sideload it with your IPA installer, which signs it on the phone.
+# Run it from the repo's Actions tab ("Build iPhone IPA" -> Run workflow), or push to main.
+name: Build iPhone IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["hundred_days/**", ".github/workflows/ios-ipa.yml"]
+
+env:
+  GODOT_VERSION: "4.8"
+  GODOT_RELEASE: "4.8-stable"
+
+jobs:
+  ipa:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Godot + export templates
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/godot
+            ~/Library/Application Support/Godot/export_templates
+          key: godot-${{ env.GODOT_RELEASE }}-macos
+
+      - name: Download Godot and the iOS export template
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          base="https://github.com/godotengine/godot/releases/download/${GODOT_RELEASE}"
+          mkdir -p ~/godot && cd ~/godot
+          curl -fsSL -o godot.zip "$base/Godot_v${GODOT_RELEASE}_macos.universal.zip"
+          unzip -q godot.zip
+          curl -fsSL -o templates.tpz "$base/Godot_v${GODOT_RELEASE}_export_templates.tpz"
+          tdir="$HOME/Library/Application Support/Godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$tdir"
+          unzip -q -j templates.tpz "templates/ios.zip" "templates/version.txt" -d "$tdir"
+          rm templates.tpz godot.zip
+
+      - name: Import assets
+        run: |
+          GODOT="$HOME/godot/Godot.app/Contents/MacOS/Godot"
+          "$GODOT" --headless --path hundred_days --import || true
+
+      - name: Export Xcode project
+        run: |
+          set -e
+          GODOT="$HOME/godot/Godot.app/Contents/MacOS/Godot"
+          mkdir -p build/ios
+          "$GODOT" --headless --path hundred_days --export-release "iOS" "$PWD/build/ios/HundredDays.ipa"
+          ls -la build/ios
+
+      - name: Compile (no code signing)
+        run: |
+          set -e
+          cd build/ios
+          PROJ=$(ls -d *.xcodeproj | head -1)
+          SCHEME=$(xcodebuild -list -project "$PROJ" -json | python3 -c "import sys,json;print(json.load(sys.stdin)['project']['schemes'][0])")
+          echo "project=$PROJ scheme=$SCHEME"
+          xcodebuild -project "$PROJ" -scheme "$SCHEME" -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/HundredDays.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" \
+            archive | tail -n 40
+
+      - name: Package IPA
+        run: |
+          set -e
+          cd build/ios
+          rm -rf Payload && mkdir Payload
+          cp -R HundredDays.xcarchive/Products/Applications/*.app Payload/
+          zip -qry 100Days.ipa Payload
+          ls -la 100Days.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 100Days-ipa
+          path: build/ios/100Days.ipa
+          if-no-files-found: error
